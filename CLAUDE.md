@@ -28,8 +28,8 @@ To test a new case, add a check to the `$checks` list in `tests/check.php` inste
 
 ## Full books
 
-The complete exports of all six books (and their covers) are in the `pb-test-imports` folder on Paul's iCloud.
-Ask Paul to put it on the Desktop (`~/Desktop/pb-test-imports`), then convert one with the web form's settings:
+The complete exports of all six books (and their covers) are kept outside this repo, in `~/Desktop/pb-test-imports`.
+To convert one with the web form's settings:
 
 ```bash
 php cli.php ~/Desktop/pb-test-imports/Working-Group-Guide-1698768885.html /tmp/wgg cover=$HOME/Desktop/pb-test-imports/552052150-resource-covers-working-group-guide-768x994.png
