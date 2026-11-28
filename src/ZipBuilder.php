@@ -1164,10 +1164,12 @@ class ZipBuilder
                 $this->lastFetchError = $http_response_header[0];
                 break;
             }
-            $message = error_get_last()['message'] ?? '';
-            $this->lastFetchError = 'no response: ' . preg_replace('/^.*?\):\s*/', '', $message);
-            // Only a certificate problem is worth trying again without verification (not, say, no web access)
-            if (!preg_match('/SSL|certificate/i', $message)) {
+            // the reason, without the address in front (an address can contain "ssl" itself)
+            $reason = preg_replace('/^.*?\):\s*/', '', error_get_last()['message'] ?? '');
+            $this->lastFetchError = 'no response: ' . $reason;
+            // Only a certificate problem is worth trying again without verification. PHP reports one as
+            // "operation failed"; no web access, an unknown address or a refused connection say so instead.
+            if (!preg_match('/operation failed|SSL|certificate/i', $reason)) {
                 break;
             }
             if ($verify && !$this->sslHintShown) {
