@@ -80,12 +80,12 @@ class Parser
             }
         }
 
-        $this->bookTitle      = $meta['pb-title'] ?? '';
-        $this->bookSubtitle   = $meta['pb-subtitle'] ?? '';
-        $this->bookAbout      = $meta['pb-about-50'] ?? '';
-        $this->bookYear       = $meta['pb-copyright-year'] ?? '';
-        $this->bookLicenseRaw = $meta['pb-book-license'] ?? '';
-        $this->bookCoverUrl   = $meta['pb-cover-image'] ?? '';
+        $this->bookTitle      = $this->metaValue($meta, 'pb-title');
+        $this->bookSubtitle   = $this->metaValue($meta, 'pb-subtitle');
+        $this->bookAbout      = $this->metaValue($meta, 'pb-about-50');
+        $this->bookYear       = $this->metaValue($meta, 'pb-copyright-year');
+        $this->bookLicenseRaw = $this->metaValue($meta, 'pb-book-license');
+        $this->bookCoverUrl   = $this->metaValue($meta, 'pb-cover-image');
 
         // Derive book base URL from cover image path (e.g. https://host/bookslug/wp-content/...)
         if ($this->bookCoverUrl) {
@@ -103,7 +103,10 @@ class Parser
                         if (str_starts_with($href, $host . '/')) {
                             $slug = explode('/', ltrim(parse_url($href, PHP_URL_PATH), '/'))[0];
                             if ($slug && !in_array($slug, ['app', 'wp-content', 'wp-admin', 'wp-json'], true)) {
-                                $slugCounts[$slug] = ($slugCounts[$slug] ?? 0) + 1;
+                                if (!isset($slugCounts[$slug])) {
+                                    $slugCounts[$slug] = 0;
+                                }
+                                $slugCounts[$slug]++;
                             }
                         }
                     }
@@ -128,8 +131,19 @@ class Parser
             $raw = $this->bookLicenseRaw;
             $this->warnings[] = "unknown license code \"$raw\" – license fields will be omitted";
         } else {
-            [$this->bookLicense, $this->bookLicenseUrl] = self::$licenseMap[$this->bookLicenseRaw];
+            $license              = self::$licenseMap[$this->bookLicenseRaw];
+            $this->bookLicense    = $license[0];
+            $this->bookLicenseUrl = $license[1];
         }
+    }
+
+    // A <meta> value read in extractMeta(), or '' when the book doesn't have it
+    private function metaValue(array $meta, string $name): string
+    {
+        if (isset($meta[$name])) {
+            return $meta[$name];
+        }
+        return '';
     }
 
     private function computeBookSlug(): void
@@ -187,9 +201,7 @@ class Parser
         foreach ($this->xpath->query("//div[@id and ({$this->xc('part')} or ({$this->xc('part-wrapper')} and not(div[{$this->xc('part')}])))]") as $node) {
             $rawParts[] = $node;
         }
-        usort($rawParts, fn($a, $b) =>
-            ($divOrder[$a->getAttribute('id')] ?? 0) <=> ($divOrder[$b->getAttribute('id')] ?? 0)
-        );
+        $rawParts = $this->sortByDivOrder($rawParts, $divOrder);
 
         // Map chapters to their nearest preceding part. A chapter before any part is in Pressbooks' hidden
         // "Main Body" part (a book without parts shows its chapters on their own), so it becomes a section itself.
@@ -199,10 +211,10 @@ class Parser
         }
         $chaptersOnTheirOwn = [];
         foreach ($this->xpath->query("//div[{$this->xc('chapter')} and @id]") as $ch) {
-            $chPos    = $divOrder[$ch->getAttribute('id')] ?? 0;
+            $chPos    = $this->divPosition($divOrder, $ch);
             $parentId = null;
             foreach ($rawParts as $part) {
-                if (($divOrder[$part->getAttribute('id')] ?? 0) < $chPos) {
+                if ($this->divPosition($divOrder, $part) < $chPos) {
                     $parentId = $part->getAttribute('id');
                 }
             }
@@ -216,9 +228,9 @@ class Parser
         // Serialize front matter
         foreach ($this->xpath->query("//div[{$this->xc('front-matter')} and @id]") as $node) {
             $titleNode = $this->xpath->query(".//*[{$this->xc('front-matter-title')}]", $node)->item(0);
-            $title     = $titleNode ? trim($titleNode->textContent) : 'Front Matter';
+            $title     = $this->trimmedTextOr($titleNode, 'Front Matter');
             $this->cleanTitleWrap($node);
-            $ugc = $this->xpath->query(".//*[{$this->xc('front-matter-ugc')}]", $node)->item(0) ?? $node;
+            $ugc = $this->firstMatchOr(".//*[{$this->xc('front-matter-ugc')}]", $node);
             $this->frontMatters[] = [
                 'id'    => $node->getAttribute('id'),
                 'title' => $title,
@@ -229,14 +241,14 @@ class Parser
         // Serialize the chapters on their own, each as a part (a section) with the chapter's text and no pages
         foreach ($chaptersOnTheirOwn as $ch) {
             $chTitleNode = $this->xpath->query(".//*[{$this->xc('chapter-title')}]", $ch)->item(0);
-            $chTitle     = $chTitleNode ? trim($chTitleNode->textContent) : 'Chapter';
+            $chTitle     = $this->trimmedTextOr($chTitleNode, 'Chapter');
             $this->cleanTitleWrap($ch);
-            $ugc          = $this->xpath->query(".//*[{$this->xc('chapter-ugc')}]", $ch)->item(0) ?? $ch;
+            $ugc          = $this->firstMatchOr(".//*[{$this->xc('chapter-ugc')}]", $ch);
             $footnotesDiv = $this->xpath->query(".//*[{$this->xc('footnotes')}]", $ch)->item(0);
             $this->parts[] = [
                 'id'       => $ch->getAttribute('id'),
                 'title'    => $chTitle,
-                'html'     => $this->dom->saveHTML($ugc) . ($footnotesDiv ? $this->dom->saveHTML($footnotesDiv) : ''),
+                'html'     => $this->dom->saveHTML($ugc) . $this->htmlOrEmpty($footnotesDiv),
                 'chapters' => [],
             ];
         }
@@ -267,12 +279,12 @@ class Parser
             $chapters = [];
             foreach ($partChapters[$id] as $ch) {
                 $chTitleNode = $this->xpath->query(".//*[{$this->xc('chapter-title')}]", $ch)->item(0);
-                $chTitle     = $chTitleNode ? trim($chTitleNode->textContent) : 'Page';
+                $chTitle     = $this->trimmedTextOr($chTitleNode, 'Page');
                 $this->cleanTitleWrap($ch);
-                $ugc          = $this->xpath->query(".//*[{$this->xc('chapter-ugc')}]", $ch)->item(0) ?? $ch;
+                $ugc          = $this->firstMatchOr(".//*[{$this->xc('chapter-ugc')}]", $ch);
                 $footnotesDiv = $this->xpath->query(".//*[{$this->xc('footnotes')}]", $ch)->item(0);
                 $chHtml       = $this->dom->saveHTML($ugc)
-                              . ($footnotesDiv ? $this->dom->saveHTML($footnotesDiv) : '');
+                              . $this->htmlOrEmpty($footnotesDiv);
                 $chapters[] = [
                     'id'    => $ch->getAttribute('id'),
                     'title' => $chTitle,
@@ -283,7 +295,7 @@ class Parser
             $this->parts[] = [
                 'id'       => $id,
                 'title'    => $title,
-                'html'     => $partUgc ? $this->dom->saveHTML($partUgc) : '',
+                'html'     => $this->htmlOrEmpty($partUgc),
                 'chapters' => $chapters,
             ];
         }
@@ -291,9 +303,9 @@ class Parser
         // Serialize back matter
         foreach ($this->xpath->query("//div[{$this->xc('back-matter')} and @id]") as $node) {
             $titleNode = $this->xpath->query(".//*[{$this->xc('back-matter-title')}]", $node)->item(0);
-            $title     = $titleNode ? trim($titleNode->textContent) : 'Appendix';
+            $title     = $this->trimmedTextOr($titleNode, 'Appendix');
             $this->cleanTitleWrap($node);
-            $ugc = $this->xpath->query(".//*[{$this->xc('back-matter-ugc')}]", $node)->item(0) ?? $node;
+            $ugc = $this->firstMatchOr(".//*[{$this->xc('back-matter-ugc')}]", $node);
             $this->backMatters[] = [
                 'id'    => $node->getAttribute('id'),
                 'title' => $title,
@@ -318,7 +330,7 @@ class Parser
         if ($page === null) {
             return null;
         }
-        $ugc = $this->xpath->query(".//*[{$this->xc('ugc')}]", $page)->item(0) ?? $page;
+        $ugc = $this->firstMatchOr(".//*[{$this->xc('ugc')}]", $page);
 
         // anything beyond the licence? The page is only worth adding when it says more, such as how to credit the
         // book, a citation or credits for its cover – not when its only other text is the licence again, in one
@@ -363,6 +375,58 @@ class Parser
             'title' => 'Copyright',
             'html'  => $this->dom->saveHTML($ugc),
         ];
+    }
+
+    // The first node matching $query inside $context, or $context itself when nothing matches
+    private function firstMatchOr(string $query, \DOMNode $context): \DOMNode
+    {
+        $found = $this->xpath->query($query, $context)->item(0);
+        if ($found === null) {
+            return $context;
+        }
+        return $found;
+    }
+
+    private function trimmedTextOr(?\DOMNode $node, string $default): string
+    {
+        if ($node === null) {
+            return $default;
+        }
+        return trim($node->textContent);
+    }
+
+    private function htmlOrEmpty(?\DOMNode $node): string
+    {
+        if ($node === null) {
+            return '';
+        }
+        return $this->dom->saveHTML($node);
+    }
+
+    // A div's place in the document (0 when its id isn't in $divOrder)
+    private function divPosition(array $divOrder, \DOMElement $div): int
+    {
+        $id = $div->getAttribute('id');
+        if (isset($divOrder[$id])) {
+            return $divOrder[$id];
+        }
+        return 0;
+    }
+
+    // $divs in document order (a stable sort, so divs at the same position keep their order)
+    private function sortByDivOrder(array $divs, array $divOrder): array
+    {
+        $positions = [];
+        foreach ($divs as $index => $div) {
+            $positions[$index] = $this->divPosition($divOrder, $div);
+        }
+        asort($positions);
+
+        $sorted = [];
+        foreach (array_keys($positions) as $index) {
+            $sorted[] = $divs[$index];
+        }
+        return $sorted;
     }
 
     private function cleanTitleWrap(\DOMNode $node): void

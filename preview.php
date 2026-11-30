@@ -18,7 +18,10 @@ function sendError(int $statusCode, string $message): void
     exit;
 }
 
-$fileError = $_FILES['xhtml']['error'] ?? UPLOAD_ERR_NO_FILE;
+$fileError = UPLOAD_ERR_NO_FILE;
+if (isset($_FILES['xhtml']['error'])) {
+    $fileError = $_FILES['xhtml']['error'];
+}
 if ($fileError !== UPLOAD_ERR_OK) {
     sendError(400, 'No file was uploaded.');
 }
@@ -67,7 +70,11 @@ if (!$pages) {
     sendError(404, 'No substantial content page was found to preview.');
 }
 
-echo json_encode(['pages' => array_map(fn($page) => formatPreviewPage($page, $zipBin), $pages)]);
+$previewPages = [];
+foreach ($pages as $page) {
+    $previewPages[] = formatPreviewPage($page, $zipBin);
+}
+echo json_encode(['pages' => $previewPages]);
 exit;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -117,12 +124,12 @@ function pickPreviewPages(array $zipFiles, array $matterSections, array $zipBin)
     }
     ksort($candidatesBySection); // in the book's order (02.section-2, 03.section-3 …)
 
-    $selected = array_map(
-        fn($candidates) => pickBestCandidate($candidates, $zipBin),
-        $candidatesBySection
-    );
+    $selected = [];
+    foreach ($candidatesBySection as $candidates) {
+        $selected[] = pickBestCandidate($candidates, $zipBin);
+    }
 
-    return array_slice(array_values($selected), 0, MAX_PREVIEW_PAGES);
+    return array_slice($selected, 0, MAX_PREVIEW_PAGES);
 }
 
 // Prefers the first candidate in a section that actually shows an image — either a full
@@ -153,9 +160,13 @@ function formatPreviewPage(array $page, array $zipBin): array
 {
     preg_match('/title:\s*"(.+?)"/', $page['content'], $titleMatch);
     $markdown = stripFrontmatter($page['content']);
+    $title = 'Untitled';
+    if (isset($titleMatch[1])) {
+        $title = $titleMatch[1];
+    }
     return [
         'path'     => $page['path'],
-        'title'    => $titleMatch[1] ?? 'Untitled',
+        'title'    => $title,
         'markdown' => $markdown,
         'images'   => embeddedImagesForPage($page['path'], $markdown, $zipBin),
     ];
@@ -216,15 +227,23 @@ function embeddedImagesForPage(string $pagePath, string $markdown, array $zipBin
 function imageMimeType(string $filename): string
 {
     $ext = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
-    return match ($ext) {
-        'jpg', 'jpeg' => 'image/jpeg',
-        'png'         => 'image/png',
-        'gif'         => 'image/gif',
-        'webp'        => 'image/webp',
-        'svg'         => 'image/svg+xml',
-        'bmp'         => 'image/bmp',
-        default       => 'application/octet-stream',
-    };
+    switch ($ext) {
+        case 'jpg':
+        case 'jpeg':
+            return 'image/jpeg';
+        case 'png':
+            return 'image/png';
+        case 'gif':
+            return 'image/gif';
+        case 'webp':
+            return 'image/webp';
+        case 'svg':
+            return 'image/svg+xml';
+        case 'bmp':
+            return 'image/bmp';
+        default:
+            return 'application/octet-stream';
+    }
 }
 
 // Removes the leading "--- ... ---" YAML block every page starts with.
@@ -237,7 +256,10 @@ function stripFrontmatter(string $pageContent): string
 function sectionFolderFromPath(string $path): string
 {
     preg_match('#^pages/[^/]+/([^/]+)/#', $path, $match);
-    return $match[1] ?? '';
+    if (isset($match[1])) {
+        return $match[1];
+    }
+    return '';
 }
 
 // section-folder-name => true, for the Front Matter and Back Matter sections (a one-page one is titled after its

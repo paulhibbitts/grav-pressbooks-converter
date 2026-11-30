@@ -105,7 +105,9 @@ class ContentConverter
         // Fix escaped bullets inside shortcodes
         $result = preg_replace_callback(
             '/\[(?:objectives|example|reflection|announcement|references)[^\]]*\].*?\[\/(?:objectives|example|reflection|announcement|references)\]/s',
-            fn($m) => str_replace('\*', '-', $m[0]),
+            function ($m) {
+                return str_replace('\*', '-', $m[0]);
+            },
             $result
         );
 
@@ -167,13 +169,17 @@ class ContentConverter
         $result = preg_replace('/\*\*([^*]+)\*\* \*\*([^*]+)\*\*/', '**$1 $2**', $result);
 
         // Fix escaped underscores inside URLs
-        $result = preg_replace_callback('/(https?:\/\/\S+)/', fn($m) => str_replace('\\_', '_', $m[1]), $result);
+        $result = preg_replace_callback('/(https?:\/\/\S+)/', function ($m) {
+            return str_replace('\\_', '_', $m[1]);
+        }, $result);
 
         // YouTube shortcodes are added as text, so their brackets come out escaped (\[youtube title="…"\]).
         // Remove the backslashes in each [youtube …] or [/youtube] tag, so Grav and the Docsify bridge can read it
         $result = preg_replace_callback(
             '/\\\\?\[\/?youtube\b[^\]]*\]/',
-            fn ($tag) => str_replace('\\', '', $tag[0]),
+            function ($tag) {
+                return str_replace('\\', '', $tag[0]);
+            },
             $result
         );
 
@@ -234,7 +240,10 @@ class ContentConverter
         foreach ($xpath->query('.//li[not(ancestor::li)]', $contentEl) as $li) {
             $items[] = '- ' . trim($li->textContent);
         }
-        return $items ? implode("\n", $items) : trim($contentEl->textContent);
+        if ($items) {
+            return implode("\n", $items);
+        }
+        return trim($contentEl->textContent);
     }
 
     // ── Private pipeline steps ────────────────────────────────────────────────
@@ -327,9 +336,11 @@ class ContentConverter
             $src = $iframe->getAttribute('src');
             if (preg_match('/youtube\.com\/embed\/([A-Za-z0-9_-]+)/', $src, $m)) {
                 $title = $iframe->getAttribute('title');
-                $sc = $this->portableMarkdown
-                    ? $this->youtubeIframe($m[1], $title)
-                    : '[youtube' . $this->shortcodeTitle($title) . ']https://www.youtube.com/watch?v=' . $m[1] . '[/youtube]';
+                if ($this->portableMarkdown) {
+                    $sc = $this->youtubeIframe($m[1], $title);
+                } else {
+                    $sc = '[youtube' . $this->shortcodeTitle($title) . ']https://www.youtube.com/watch?v=' . $m[1] . '[/youtube]';
+                }
                 $iframe->parentNode->replaceChild($dom->createTextNode($sc), $iframe);
             }
         }
@@ -338,10 +349,16 @@ class ContentConverter
         foreach (iterator_to_array($xpath->query("//*[{$this->xc('interactive-content--oembed')}]")) as $div) {
             $firstA = $xpath->query('.//a[@href]', $div)->item(0);
             // the item's title, if Pressbooks gives one (used for a YouTube embed's title, and as the link's text)
-            $title  = $firstA ? $firstA->getAttribute('title') : '';
+            $title  = '';
+            if ($firstA) {
+                $title = $firstA->getAttribute('title');
+            }
 
             // the embed's own address, when it could be fetched from the book (see setLeftOutEmbeds())
-            $embedSrc = $firstA ? ($this->leftOutEmbeds[$firstA->getAttribute('data-url')] ?? null) : null;
+            $embedSrc = null;
+            if ($firstA && isset($this->leftOutEmbeds[$firstA->getAttribute('data-url')])) {
+                $embedSrc = $this->leftOutEmbeds[$firstA->getAttribute('data-url')];
+            }
             if ($embedSrc && !preg_match('/youtube(?:-nocookie)?\.com\/embed\//', $embedSrc)) {
                 // another kind of embed (such as Vimeo): its own iframe, which Grav and Docsify both show
                 $titleAttr = htmlspecialchars($title !== '' ? $title : 'Embedded content', ENT_QUOTES);
@@ -359,7 +376,10 @@ class ContentConverter
                 $ytId = $m[1];
             }
             foreach ($xpath->query('.//a[@href]', $div) as $a) {
-                $href = $a->getAttribute('href') ?: $a->getAttribute('data-url') ?: '';
+                $href = $a->getAttribute('href');
+                if (!$href) {
+                    $href = $a->getAttribute('data-url');
+                }
                 if (preg_match('/(?:youtube\.com\/watch\?v=|youtu\.be\/)([A-Za-z0-9_-]+)/', $href, $m)) {
                     $ytId = $m[1];
                     break;
@@ -367,15 +387,20 @@ class ContentConverter
             }
 
             if ($ytId) {
-                $sc = $this->portableMarkdown
-                    ? $this->youtubeIframe($ytId, $title) . "\n"
-                    : '[youtube' . $this->shortcodeTitle($title) . ']https://www.youtube.com/watch?v=' . $ytId . "[/youtube]\n";
+                if ($this->portableMarkdown) {
+                    $sc = $this->youtubeIframe($ytId, $title) . "\n";
+                } else {
+                    $sc = '[youtube' . $this->shortcodeTitle($title) . ']https://www.youtube.com/watch?v=' . $ytId . "[/youtube]\n";
+                }
                 // its own paragraph, so the text after it starts on a new line
                 $para = $dom->createElement('p');
                 $para->appendChild($dom->createTextNode(trim($sc)));
                 $div->parentNode->replaceChild($para, $div);
             } elseif ($firstA) {
-                $url = $firstA->getAttribute('data-url') ?: $firstA->getAttribute('href');
+                $url = $firstA->getAttribute('data-url');
+                if (!$url) {
+                    $url = $firstA->getAttribute('href');
+                }
                 if ($url && strpos($url, '#') !== 0) {
                     // A short note in place of what Pressbooks left out of its export, as Pressbooks itself does:
                     // "Embedded content: <title> (on the original Pressbooks page)", with the title as the link
@@ -512,7 +537,11 @@ class ContentConverter
         // Fill any remaining empty alt attributes using the image filename stem
         foreach ($xpath->query('//img[@alt="" or not(@alt)]') as $img) {
             $src  = $img->getAttribute('src');
-            $stem = pathinfo(basename(parse_url($src, PHP_URL_PATH) ?: $src), PATHINFO_FILENAME);
+            $path = parse_url($src, PHP_URL_PATH);
+            if (!$path) {
+                $path = $src;
+            }
+            $stem = pathinfo(basename($path), PATHINFO_FILENAME);
             $alt  = ucfirst(strtolower(trim(preg_replace('/[-_]+/', ' ', preg_replace('/\d+$/', '', $stem)))));
             if ($alt !== '') {
                 $img->setAttribute('alt', $alt);
@@ -575,7 +604,10 @@ class ContentConverter
                 $matches[] = $route;
             }
         }
-        return count(array_unique($matches)) === 1 ? $matches[0] : null;
+        if (count(array_unique($matches)) === 1) {
+            return $matches[0];
+        }
+        return null;
     }
 
     private function fixCallouts(string $html): array
@@ -616,21 +648,29 @@ class ContentConverter
             }
             $counter++;
             $ph            = "%%CALLOUT{$counter}%%";
-            $callouts[$ph] = $this->portableMarkdown
-                ? $quoteLines($this->toMarkdown($inner))
-                : "[excerpt]\n" . $this->toMarkdown($inner) . "\n[/excerpt]";
+            if ($this->portableMarkdown) {
+                $callouts[$ph] = $quoteLines($this->toMarkdown($inner));
+            } else {
+                $callouts[$ph] = "[excerpt]\n" . $this->toMarkdown($inner) . "\n[/excerpt]";
+            }
             $bq->parentNode->replaceChild($dom->createTextNode($ph), $bq);
         }
 
         // Learning objectives (content div only, skip header)
         foreach (iterator_to_array($xpath->query("//*[{$this->xc('textbox--learning-objectives')}]")) as $div) {
             $contentEl = $xpath->query(".//*[{$this->xc('textbox__content')}]", $div)->item(0);
-            $inner     = $contentEl ? $dom->saveHTML($contentEl) : $this->bodyHtml($div);
+            if ($contentEl) {
+                $inner = $dom->saveHTML($contentEl);
+            } else {
+                $inner = $this->bodyHtml($div);
+            }
             $counter++;
-            $ph             = "%%CALLOUT{$counter}%%";
-            $callouts[$ph]  = $this->portableMarkdown
-                ? "> [!TIP]\n> **Learning Objectives**\n" . $quoteLines($this->toMarkdown($inner))
-                : "[objectives]\n" . $this->toMarkdown($inner) . "\n[/objectives]";
+            $ph = "%%CALLOUT{$counter}%%";
+            if ($this->portableMarkdown) {
+                $callouts[$ph] = "> [!TIP]\n> **Learning Objectives**\n" . $quoteLines($this->toMarkdown($inner));
+            } else {
+                $callouts[$ph] = "[objectives]\n" . $this->toMarkdown($inner) . "\n[/objectives]";
+            }
             $div->parentNode->replaceChild($dom->createTextNode($ph), $div);
         }
 
@@ -642,7 +682,11 @@ class ContentConverter
                 continue;
             }
             $url    = $firstA->getAttribute('href');
-            $title  = htmlspecialchars($firstA->getAttribute('title') ?: 'Interactive Activity', ENT_QUOTES, 'UTF-8');
+            $titleText = $firstA->getAttribute('title');
+            if (!$titleText) {
+                $titleText = 'Interactive Activity';
+            }
+            $title  = htmlspecialchars($titleText, ENT_QUOTES, 'UTF-8');
             $counter++;
             $ph = "%%CALLOUT{$counter}%%";
 
@@ -651,16 +695,18 @@ class ContentConverter
                 $embedUrl = $parsed['scheme'] . '://' . $parsed['host']
                           . rtrim($parsed['path'], '/') . '/wp-admin/admin-ajax.php?action=h5p_embed&id=' . $m[1];
                 $this->h5pEmbeds[] = ['source' => $url, 'embed' => $embedUrl];
-                $callouts[$ph]     = $this->portableMarkdown
-                    ? $this->h5pIframe($embedUrl, $title)
-                    : "[h5p url=\"{$embedUrl}\"" . $this->shortcodeTitle($firstA->getAttribute('title')) . ']';
+                if ($this->portableMarkdown) {
+                    $callouts[$ph] = $this->h5pIframe($embedUrl, $title);
+                } else {
+                    $callouts[$ph] = "[h5p url=\"{$embedUrl}\"" . $this->shortcodeTitle($firstA->getAttribute('title')) . ']';
+                }
             } else {
                 // Check whether this H5P is inside a textbox--exercises container; if so,
                 // produce a bare link so the outer handler wraps everything in one [exercise] box
                 $insideExercises = false;
                 $ancestor = $div->parentNode;
                 while ($ancestor && $ancestor->nodeType === XML_ELEMENT_NODE) {
-                    $cls = $ancestor->getAttribute('class') ?? '';
+                    $cls = $ancestor->getAttribute('class');
                     if (preg_match('/\btextbox--exercises\b/', $cls)) {
                         $insideExercises = true;
                         break;
@@ -708,8 +754,12 @@ class ContentConverter
         foreach (iterator_to_array($xpath->query("//*[{$this->xc('pdf')}]//*[{$this->xc('textbox')}]")) as $div) {
             $headerEl = $xpath->query(".//*[{$this->xc('textbox__header')}]", $div)->item(0);
             $strongEl = $xpath->query('.//strong[1]|.//b[1]', $div)->item(0);
-            $rawTitle = $headerEl ? trim($headerEl->textContent)
-                      : ($strongEl   ? trim($strongEl->textContent) : '');
+            $rawTitle = '';
+            if ($headerEl) {
+                $rawTitle = trim($headerEl->textContent);
+            } elseif ($strongEl) {
+                $rawTitle = trim($strongEl->textContent);
+            }
             if ($rawTitle) {
                 // Strip leading "H5P:" and optional subtitle (e.g. "TEST YOUR LEARNING:") then title-case
                 $cleaned = preg_replace('/^H5P:\s*(?:[^:]+:\s*)?/i', '', $rawTitle);
@@ -721,9 +771,11 @@ class ContentConverter
             $bodyText = $this->toMarkdown($this->bodyHtml($div));
             $counter++;
             $ph            = "%%CALLOUT{$counter}%%";
-            $callouts[$ph] = $this->portableMarkdown
-                ? "<details>\n<summary>{$summary}</summary>\n\n" . trim($bodyText) . "\n\n</details>"
-                : "[details summary=\"{$summary}\"]\n{$bodyText}\n[/details]";
+            if ($this->portableMarkdown) {
+                $callouts[$ph] = "<details>\n<summary>{$summary}</summary>\n\n" . trim($bodyText) . "\n\n</details>";
+            } else {
+                $callouts[$ph] = "[details summary=\"{$summary}\"]\n{$bodyText}\n[/details]";
+            }
             $div->parentNode->replaceChild($dom->createTextNode($ph), $div);
         }
 
@@ -732,7 +784,10 @@ class ContentConverter
         foreach (iterator_to_array($xpath->query("//*[{$this->xc('textbox--exercises')}]")) as $div) {
             $headerEl   = $xpath->query(".//*[{$this->xc('textbox__header')}]", $div)->item(0);
             $contentEl  = $xpath->query(".//*[{$this->xc('textbox__content')}]", $div)->item(0);
-            $htmlContent = $contentEl ? $dom->saveHTML($contentEl) : '';
+            $htmlContent = '';
+            if ($contentEl) {
+                $htmlContent = $dom->saveHTML($contentEl);
+            }
 
             // Check if any placeholder in this content came from the H5P handler
             $hasH5pEmbed = false;
@@ -746,7 +801,10 @@ class ContentConverter
             }
 
             if ($hasH5pEmbed) {
-                $title    = $headerEl ? trim($headerEl->textContent) : 'Interactive Activity';
+                $title = 'Interactive Activity';
+                if ($headerEl) {
+                    $title = trim($headerEl->textContent);
+                }
                 $bodyText = $this->toMarkdown($htmlContent);
                 $counter++;
                 $ph            = "%%CALLOUT{$counter}%%";
@@ -754,15 +812,21 @@ class ContentConverter
                 // nested H5P placeholder that resolves to a raw multi-line <iframe> block,
                 // which can't be safely nested inside a "> " blockquote once substituted back
                 // in below (the substitution is a blind string splice with no ">" awareness).
-                $callouts[$ph] = $this->portableMarkdown
-                    ? "## {$title}\n\n" . trim($bodyText)
-                    : "[exercise title=\"{$title}\"]\n{$bodyText}\n[/exercise]";
+                if ($this->portableMarkdown) {
+                    $callouts[$ph] = "## {$title}\n\n" . trim($bodyText);
+                } else {
+                    $callouts[$ph] = "[exercise title=\"{$title}\"]\n{$bodyText}\n[/exercise]";
+                }
                 $div->parentNode->replaceChild($dom->createTextNode($ph), $div);
             } else {
                 $frag = $dom->createDocumentFragment();
                 if ($headerEl) {
-                    $h2 = $xpath->query('.//h2', $headerEl)->item(0);
-                    $frag->appendChild(($h2 ?? $headerEl)->cloneNode(true));
+                    // the header's own <h2> when it has one, otherwise the whole header
+                    $headingToKeep = $xpath->query('.//h2', $headerEl)->item(0);
+                    if ($headingToKeep === null) {
+                        $headingToKeep = $headerEl;
+                    }
+                    $frag->appendChild($headingToKeep->cloneNode(true));
                 }
                 if ($contentEl) {
                     foreach (iterator_to_array($contentEl->childNodes) as $child) {
@@ -792,9 +856,11 @@ class ContentConverter
             $inner = $this->bodyHtml($div);
             $counter++;
             $ph             = "%%CALLOUT{$counter}%%";
-            $callouts[$ph]  = $this->portableMarkdown
-                ? "> [!TIP]\n> **{$headingText}**\n" . $quoteLines($this->toMarkdown($inner))
-                : "[objectives]\n" . $this->toMarkdown($inner) . "\n[/objectives]";
+            if ($this->portableMarkdown) {
+                $callouts[$ph] = "> [!TIP]\n> **{$headingText}**\n" . $quoteLines($this->toMarkdown($inner));
+            } else {
+                $callouts[$ph] = "[objectives]\n" . $this->toMarkdown($inner) . "\n[/objectives]";
+            }
             $div->parentNode->replaceChild($dom->createTextNode($ph), $div);
         }
 
@@ -814,9 +880,11 @@ class ContentConverter
 
             $counter++;
             $ph             = "%%CALLOUT{$counter}%%";
-            $callouts[$ph]  = $this->portableMarkdown
-                ? "> [!IMPORTANT]\n" . $quoteLines($bodyText)
-                : "[announcement]\n{$bodyText}\n[/announcement]";
+            if ($this->portableMarkdown) {
+                $callouts[$ph] = "> [!IMPORTANT]\n" . $quoteLines($bodyText);
+            } else {
+                $callouts[$ph] = "[announcement]\n{$bodyText}\n[/announcement]";
+            }
             $div->parentNode->replaceChild($dom->createTextNode($ph), $div);
         }
 
@@ -862,7 +930,10 @@ class ContentConverter
         ];
         $result = preg_replace_callback('/&#(12[89]|1[345]\d);/', function ($m) use ($cp1252) {
             $n = (int) $m[1];
-            return $cp1252[$n] ?? $m[0];
+            if (isset($cp1252[$n])) {
+                return $cp1252[$n];
+            }
+            return $m[0];
         }, $result);
         $result = str_replace("\xc2\xa0", ' ', $result); // non-breaking space
         $result = preg_replace('/\n{3,}/', "\n\n", $result);
@@ -1041,7 +1112,12 @@ class ContentConverter
         $withoutBrackets = preg_replace('/\s*\([^)]*\)\s*/u', ' ', $key); // "device dependent (colour)" → "device dependent"
         $forms = [$withoutBrackets, str_replace('-', ' ', $key), str_replace('-', ' ', $withoutBrackets)];
 
-        return array_values(array_diff(array_unique(array_map(fn($form) => self::normalizeText($form), $forms)), ['', $key]));
+        $normalizedForms = [];
+        foreach ($forms as $form) {
+            $normalizedForms[] = self::normalizeText($form);
+        }
+
+        return array_values(array_diff(array_unique($normalizedForms), ['', $key]));
     }
 
     // The names of a term written as two ("CMY or CMYK", "QR code or Quick Response Code"), keeping abbreviations and
@@ -1053,7 +1129,14 @@ class ContentConverter
             return [];
         }
 
-        return array_filter($names, fn($name) => str_contains($name, ' ') || preg_match('/^[A-Z0-9]+$/', $name));
+        $kept = [];
+        foreach ($names as $index => $name) {
+            // more than one word, or an abbreviation such as "CMYK"
+            if (str_contains($name, ' ') || preg_match('/^[A-Z0-9]+$/', $name)) {
+                $kept[$index] = $name;
+            }
+        }
+        return $kept;
     }
 
     // Collapses spaces (including no-break spaces) and trims: used for glossary terms in the text and in the Glossary
@@ -1094,12 +1177,16 @@ class ContentConverter
 
             // "falsifiable," -> "falsifiable" and "," (the punctuation goes after the term)
             preg_match('/^(.*?)([\s.,;:!?]*)$/su', self::normalizeText($element->textContent), $parts);
-            [, $words, $punctuation] = $parts;
+            $words       = $parts[1];
+            $punctuation = $parts[2];
 
             $term = $this->glossaryMatch($words);
             if ($term === null) {
                 if ($words !== '') {
-                    $this->unmatchedGlossaryTerms[$words] = ($this->unmatchedGlossaryTerms[$words] ?? 0) + 1;
+                    if (!isset($this->unmatchedGlossaryTerms[$words])) {
+                        $this->unmatchedGlossaryTerms[$words] = 0;
+                    }
+                    $this->unmatchedGlossaryTerms[$words]++;
                 }
                 $this->unwrap($element);
                 continue;
@@ -1183,7 +1270,9 @@ class ContentConverter
     {
         return preg_replace_callback(
             '/\b(href|src|data-url)="([^"]*)"/',
-            fn ($m) => $m[1] . '="' . preg_replace('/&amp;(?:amp;)+/', '&amp;', $m[2]) . '"',
+            function ($m) {
+                return $m[1] . '="' . preg_replace('/&amp;(?:amp;)+/', '&amp;', $m[2]) . '"';
+            },
             $html
         );
     }

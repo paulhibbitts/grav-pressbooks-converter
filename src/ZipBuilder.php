@@ -255,9 +255,10 @@ class ZipBuilder
         if ($p->bookLicense) {
             // In portable mode there's no frontmatter license_url field for a theme to read,
             // so the license link has to live in the body text itself to survive the export.
-            $licenseText = ($this->portableMarkdown && $p->bookLicenseUrl)
-                ? '[' . $p->bookLicense . '](' . $p->bookLicenseUrl . ')'
-                : $p->bookLicense;
+            $licenseText = $p->bookLicense;
+            if ($this->portableMarkdown && $p->bookLicenseUrl) {
+                $licenseText = '[' . $p->bookLicense . '](' . $p->bookLicenseUrl . ')';
+            }
             $metaParts[] = '**License:** ' . $licenseText;
         }
         $pageCount = count($p->frontMatters) + $this->chapterCount() + count($p->backMatters);
@@ -282,7 +283,10 @@ class ZipBuilder
                 if ($p->bookYear) {
                     $attrParts[] = '© ' . $p->bookYear;
                 }
-                $licenseLink = $p->bookLicenseUrl ? '[' . $p->bookLicense . '](' . $p->bookLicenseUrl . ')' : $p->bookLicense;
+                $licenseLink = $p->bookLicense;
+                if ($p->bookLicenseUrl) {
+                    $licenseLink = '[' . $p->bookLicense . '](' . $p->bookLicenseUrl . ')';
+                }
                 $attrParts[] = 'is licensed under ' . $licenseLink . '.';
                 $announcementBody .= implode(' ', $attrParts) . "\n\n";
             }
@@ -371,7 +375,7 @@ class ZipBuilder
             $objectivesText = null;
             // Only extract from the first chapter when the part body doesn't already
             // contain a [objectives] block (avoids duplicating objectives on the section page)
-            if (!empty($part['chapters']) && strpos($partBody ?? '', '[objectives]') === false) {
+            if (!empty($part['chapters']) && strpos($partBody, '[objectives]') === false) {
                 $objectivesText = $this->converter->extractObjectives($part['chapters'][0]['html']);
             }
 
@@ -427,7 +431,10 @@ class ZipBuilder
 
         $this->lastFetchError = '';
         $json = $this->fetchText($bookUrl . 'wp-json/pressbooks/v2/parts?per_page=100');
-        $partsFromApi = $json !== null ? json_decode($json, true) : null;
+        $partsFromApi = null;
+        if ($json !== null) {
+            $partsFromApi = json_decode($json, true);
+        }
         if (!is_array($partsFromApi)) {
             if ($json === null) {
                 $reason = $this->lastFetchError ?: 'no response';
@@ -442,9 +449,16 @@ class ZipBuilder
         // part slug => its page's HTML
         $htmlBySlug = [];
         foreach ($partsFromApi as $apiPart) {
-            $html = trim($apiPart['content']['rendered'] ?? '');
+            $html = '';
+            if (isset($apiPart['content']['rendered'])) {
+                $html = trim($apiPart['content']['rendered']);
+            }
             if (isset($apiPart['slug']) && $html !== '') {
-                $postUrl = $bookUrl . '?p=' . ($apiPart['id'] ?? '');
+                $postId = '';
+                if (isset($apiPart['id'])) {
+                    $postId = $apiPart['id'];
+                }
+                $postUrl = $bookUrl . '?p=' . $postId;
                 $html = $this->h5pAsExportPlaceholders($html, $postUrl);
                 $htmlBySlug[$apiPart['slug']] = $this->bookLinksAsExportLinks($html, $bookUrl);
             }
@@ -470,7 +484,11 @@ class ZipBuilder
         return preg_replace_callback(
             '/<div id="h5p-(\d+)"[^>]*>.*?<\/iframe>\s*<\/div>\s*<\/div>/s',
             function ($m) use ($postUrl) {
-                $title = preg_match('/<iframe[^>]*\btitle="([^"]*)"/', $m[0], $t) ? $t[1] : 'Interactive Activity';
+                // the iframe's title, as in <iframe … title="Quiz 1">
+                $title = 'Interactive Activity';
+                if (preg_match('/<iframe[^>]*\btitle="([^"]*)"/', $m[0], $t)) {
+                    $title = $t[1];
+                }
                 $url   = $postUrl . '#h5p-' . $m[1];
                 return '<div class="textbox interactive-content"><p><a href="' . $url . '" title="' . $title . '">'
                      . $url . '</a></p></div>';
@@ -529,8 +547,19 @@ class ZipBuilder
         foreach ($this->linkTags($html) as $a) {
             // …?p=21#oembed-1 (the first embed on page 21), or …?p=22#pb-interactive-content (an embed on page 22
             // with no number, so it's only found by its title: n is 0)
-            if (preg_match('/[?&]p=(\d+)#(?:oembed-(\d+)|pb-interactive-content)$/', $a['data-url'] ?? '', $m)) {
-                $placeholders[$a['data-url']] = ['post' => $m[1], 'n' => (int) ($m[2] ?? 0), 'title' => $a['title'] ?? ''];
+            if (!isset($a['data-url'])) {
+                continue;
+            }
+            if (preg_match('/[?&]p=(\d+)#(?:oembed-(\d+)|pb-interactive-content)$/', $a['data-url'], $m)) {
+                $embedNumber = 0;
+                if (isset($m[2])) {
+                    $embedNumber = (int) $m[2];
+                }
+                $title = '';
+                if (isset($a['title'])) {
+                    $title = $a['title'];
+                }
+                $placeholders[$a['data-url']] = ['post' => $m[1], 'n' => $embedNumber, 'title' => $title];
             }
         }
         $bookUrl = $this->parser->bookUrl;
@@ -553,11 +582,22 @@ class ZipBuilder
                     $failure = $this->lastFetchError ?: 'no response';
                     break 2; // the book can't be reached, so don't keep asking
                 }
-                $content = json_decode($json, true)['content']['rendered'] ?? '';
+                $pageFromApi = json_decode($json, true);
+                $content = '';
+                if (isset($pageFromApi['content']['rendered'])) {
+                    $content = $pageFromApi['content']['rendered'];
+                }
                 foreach ($this->iframeTags($content) as $frame) {
-                    $src = $frame['src'] ?? '';
+                    $src = '';
+                    if (isset($frame['src'])) {
+                        $src = $frame['src'];
+                    }
                     if ($src !== '' && stripos($src, 'h5p') === false && strpos($src, 'about:blank') !== 0) {
-                        $embedsByPost[$postId][] = ['src' => $src, 'title' => $frame['title'] ?? ''];
+                        $frameTitle = '';
+                        if (isset($frame['title'])) {
+                            $frameTitle = $frame['title'];
+                        }
+                        $embedsByPost[$postId][] = ['src' => $src, 'title' => $frameTitle];
                     }
                 }
                 break;
@@ -567,7 +607,10 @@ class ZipBuilder
         // match each placeholder to its embed: by title, or else by its place among the page's embeds
         $found = [];
         foreach ($placeholders as $link => $ph) {
-            $embeds = $embedsByPost[$ph['post']] ?? [];
+            $embeds = [];
+            if (isset($embedsByPost[$ph['post']])) {
+                $embeds = $embedsByPost[$ph['post']];
+            }
             $match  = null;
             foreach ($embeds as $embed) {
                 if ($ph['title'] !== '' && trim($embed['title']) === trim($ph['title'])) {
@@ -575,8 +618,8 @@ class ZipBuilder
                     break;
                 }
             }
-            if (!$match && $ph['n'] > 0) {
-                $match = $embeds[$ph['n'] - 1] ?? null;
+            if (!$match && $ph['n'] > 0 && isset($embeds[$ph['n'] - 1])) {
+                $match = $embeds[$ph['n'] - 1];
             }
             if ($match && preg_match('#^https://#', $match['src'])) {
                 $found[$link] = $match['src'];
@@ -725,8 +768,15 @@ class ZipBuilder
                 continue;
             }
             // a heading or paragraph on its own in a <div> is read as if the <div> weren't there
-            $only = $node->nodeName === 'div' ? $this->onlyChildElement($node) : null;
-            $nodes[]     = $only && preg_match('/^(p|h[1-6])$/', $only->nodeName) ? $only : $node;
+            $only = null;
+            if ($node->nodeName === 'div') {
+                $only = $this->onlyChildElement($node);
+            }
+            if ($only && preg_match('/^(p|h[1-6])$/', $only->nodeName)) {
+                $nodes[] = $only;
+            } else {
+                $nodes[] = $node;
+            }
             $originals[] = $node;
         }
 
@@ -739,7 +789,10 @@ class ZipBuilder
                 continue;
             }
             $isHeading = preg_match('/^h[1-6]$/', $node->nodeName) === 1;
-            $next      = $nodes[$i + 1] ?? null;
+            $next      = null;
+            if (isset($nodes[$i + 1])) {
+                $next = $nodes[$i + 1];
+            }
             if ($entries && ($this->isReferencesHeading($node) || ($node->nodeName === 'hr' && $next && $this->isReferencesHeading($next)))) {
                 // the glossary's list goes here, before the rest of the page
                 $other .= '<p>[glossary]</p>';
@@ -767,7 +820,10 @@ class ZipBuilder
                 $entries = array_merge($entries, $this->definitionListEntries($node));
                 continue;
             }
-            $entry = $node->nodeName === 'p' ? $this->paragraphEntry($node) : null;
+            $entry = null;
+            if ($node->nodeName === 'p') {
+                $entry = $this->paragraphEntry($node);
+            }
             if ($entry) {
                 $entries[] = $entry;
                 continue;
@@ -793,7 +849,11 @@ class ZipBuilder
     private function pageContent(\DOMDocument $dom): \DOMElement
     {
         $content = $dom->getElementsByTagName('body')->item(0);
-        while (($only = $this->onlyChildElement($content)) && in_array($only->nodeName, ['div', 'section', 'article', 'main'], true)) {
+        while (true) {
+            $only = $this->onlyChildElement($content);
+            if (!$only || !in_array($only->nodeName, ['div', 'section', 'article', 'main'], true)) {
+                break;
+            }
             $content = $only;
         }
 
@@ -830,8 +890,10 @@ class ZipBuilder
         $copy->removeChild($bold);
 
         // a term with another name: "<strong>Actor-observer bias</strong> or <strong>difference</strong>"
-        while (($otherName = $this->takeOtherName($copy)) !== null) {
+        $otherName = $this->takeOtherName($copy);
+        while ($otherName !== null) {
             $term .= $otherName;
+            $otherName = $this->takeOtherName($copy);
         }
         $term = preg_replace(['/\(\s+/u', '/\s+\)/u'], ['(', ')'], $term); // "Personal ( or internal)" → "Personal (or internal)"
 
@@ -848,7 +910,10 @@ class ZipBuilder
     private function takeOtherName(\DOMElement $paragraph): ?string
     {
         $joiner = $paragraph->firstChild;
-        $next   = $joiner ? $joiner->nextSibling : null;
+        $next   = null;
+        if ($joiner) {
+            $next = $joiner->nextSibling;
+        }
         if (!$joiner || $joiner->nodeType !== XML_TEXT_NODE || !$next instanceof \DOMElement
             || !in_array($next->nodeName, ['strong', 'b'], true)
             || !preg_match('/^(or|and|,)$/u', ContentConverter::normalizeText($joiner->nodeValue), $word)) {
@@ -857,7 +922,10 @@ class ZipBuilder
         $paragraph->removeChild($joiner);
         $paragraph->removeChild($next);
 
-        return ($word[1] === ',' ? ', ' : ' ' . $word[1] . ' ') . $this->boldText($next);
+        if ($word[1] === ',') {
+            return ', ' . $this->boldText($next);
+        }
+        return ' ' . $word[1] . ' ' . $this->boldText($next);
     }
 
     private function boldText(\DOMElement $bold): string
@@ -905,9 +973,17 @@ class ZipBuilder
     // bytes, so they'd also cut into characters like “ that share bytes with the dashes)
     private static function trimPunctuation(string $text, string $side): string
     {
-        $pattern = $side === 'start' ? '/^' . self::TERM_PUNCTUATION . '/u' : '/' . self::TERM_PUNCTUATION . '$/u';
+        if ($side === 'start') {
+            $pattern = '/^' . self::TERM_PUNCTUATION . '/u';
+        } else {
+            $pattern = '/' . self::TERM_PUNCTUATION . '$/u';
+        }
 
-        return preg_replace($pattern, '', $text) ?? $text;
+        $trimmed = preg_replace($pattern, '', $text);
+        if ($trimmed === null) {
+            return $text; // preg_replace failed (such as on invalid UTF-8)
+        }
+        return $trimmed;
     }
 
     // the <strong> or <b> a paragraph starts with, if any
@@ -917,7 +993,10 @@ class ZipBuilder
             if ($child->nodeType === XML_TEXT_NODE && ContentConverter::normalizeText($child->nodeValue) === '') {
                 continue; // spaces before it
             }
-            return ($child instanceof \DOMElement && in_array($child->nodeName, ['strong', 'b'], true)) ? $child : null;
+            if ($child instanceof \DOMElement && in_array($child->nodeName, ['strong', 'b'], true)) {
+                return $child;
+            }
+            return null;
         }
 
         return null;
@@ -944,9 +1023,15 @@ class ZipBuilder
     private function glossarySectionNumber(): int
     {
         $backMatterNumber = 1 + count($this->parser->parts) + 1;
-        $otherBackMatter  = count($this->parser->backMatters) - ($this->glossary['place'] === 'back' ? 1 : 0);
+        $otherBackMatter  = count($this->parser->backMatters);
+        if ($this->glossary['place'] === 'back') {
+            $otherBackMatter--;
+        }
 
-        return $otherBackMatter > 0 ? $backMatterNumber + 1 : $backMatterNumber;
+        if ($otherBackMatter > 0) {
+            return $backMatterNumber + 1;
+        }
+        return $backMatterNumber;
     }
 
     // An unnumbered Glossary section, its terms in the section's Glossary setting: Open Publishing Space and
@@ -1056,13 +1141,18 @@ class ZipBuilder
         }
         $fm[] = '---';
 
-        $bodyContent = $secBody ? $this->processImages($secBody, $secFolder) : '';
+        $bodyContent = '';
+        if ($secBody) {
+            $bodyContent = $this->processImages($secBody, $secFolder);
+        }
         $this->addFile($secFolder . '/section.md', implode("\n", $fm) . "\n\n" . trim($bodyContent) . "\n");
 
         $this->sectionLabels[] = [$secNum, $secTitle];
 
         $usedSlugs = [];
-        foreach ($pages as $pageNum => [$pageTitle, $pageContent]) {
+        foreach ($pages as $pageNum => $pageEntry) {
+            $pageTitle   = $pageEntry[0];
+            $pageContent = $pageEntry[1];
             $pageNum++;
             $pageSlug    = Helpers::uniqueSlug($pageTitle, $usedSlugs);
             $pageFolder  = sprintf('%s/%02d.%s', $secFolder, $pageNum, $pageSlug);
@@ -1079,6 +1169,7 @@ class ZipBuilder
         if ($this->skipImages) {
             return $markdown;
         }
+        // a Markdown image with a full address, such as ![Chart](https://host/chart_(2).png) – up to two levels of brackets
         return preg_replace_callback(
             '/!\[([^\]]*)\]\((https?:\/\/(?:[^()]+|\((?:[^()]+|\([^()]*\))*\))+)\)/',
             function ($m) use ($zipFolder) {
@@ -1095,9 +1186,10 @@ class ZipBuilder
                         $this->zipBin[$zipPath] = $data;
                     }
                 }
-                return isset($this->zipBin[$zipPath])
-                    ? "![$alt]($filename)"
-                    : $m[0];
+                if (isset($this->zipBin[$zipPath])) {
+                    return "![$alt]($filename)";
+                }
+                return $m[0];
             },
             $markdown
         );
@@ -1165,7 +1257,12 @@ class ZipBuilder
                 break;
             }
             // the reason, without the address in front (an address can contain "ssl" itself)
-            $reason = preg_replace('/^.*?\):\s*/', '', error_get_last()['message'] ?? '');
+            $lastError    = error_get_last();
+            $errorMessage = '';
+            if (isset($lastError['message'])) {
+                $errorMessage = $lastError['message'];
+            }
+            $reason = preg_replace('/^.*?\):\s*/', '', $errorMessage);
             $this->lastFetchError = 'no response: ' . $reason;
             // Only a certificate problem is worth trying again without verification. PHP reports one as
             // "operation failed"; no web access, an unknown address or a refused connection say so instead.
@@ -1279,16 +1376,21 @@ class ZipBuilder
             $formatText = 'Grav Helios Open Reader (shortcodes + full frontmatter)';
         }
         $lines[] = '  Format:  ' . $formatText;
-        $lines[] = '  Images:  ' . ($this->skipImages
-            ? 'kept as remote URLs – may break if source site goes offline'
-            : 'downloaded and bundled in ZIP')
-            . ($this->captionedImagesAsMarkdown
-                ? ' (captioned images as a Markdown image with an italic caption, so they are downloaded too)'
-                : '');
+        if ($this->skipImages) {
+            $imagesText = 'kept as remote URLs – may break if source site goes offline';
+        } else {
+            $imagesText = 'downloaded and bundled in ZIP';
+        }
+        if ($this->captionedImagesAsMarkdown) {
+            $imagesText .= ' (captioned images as a Markdown image with an italic caption, so they are downloaded too)';
+        }
+        $lines[] = '  Images:  ' . $imagesText;
         if ($this->embedH5p) {
-            $h5pText = $this->portableMarkdown
-                ? 'embedded via a plain <iframe> + H5P\'s own resizer script'
-                : 'embedded via [h5p] shortcode';
+            if ($this->portableMarkdown) {
+                $h5pText = 'embedded via a plain <iframe> + H5P\'s own resizer script';
+            } else {
+                $h5pText = 'embedded via [h5p] shortcode';
+            }
             if ($this->allH5pEmbeds) {
                 $h5pText .= ' (see H5P Embeds section below)';
             }
@@ -1296,9 +1398,12 @@ class ZipBuilder
             $h5pText = 'linked to original source';
         }
         $lines[] = '  H5P:     ' . $h5pText;
-        $lines[] = '  YouTube: ' . ($this->portableMarkdown
-            ? 'embedded via a plain <iframe> (YouTube\'s own embed code)'
-            : 'embedded via [youtube] shortcode');
+        if ($this->portableMarkdown) {
+            $youtubeText = 'embedded via a plain <iframe> (YouTube\'s own embed code)';
+        } else {
+            $youtubeText = 'embedded via [youtube] shortcode';
+        }
+        $lines[] = '  YouTube: ' . $youtubeText;
 
         if ($this->warnings) {
             $lines[] = '';
@@ -1509,7 +1614,10 @@ class ZipBuilder
     {
         $count = preg_match_all('/\[table\s+id=["\']?\d+["\']?[^\]]*\]/i', $content);
         if ($count > 0) {
-            $this->tablePluginPages[$pageTitle] = ($this->tablePluginPages[$pageTitle] ?? 0) + $count;
+            if (!isset($this->tablePluginPages[$pageTitle])) {
+                $this->tablePluginPages[$pageTitle] = 0;
+            }
+            $this->tablePluginPages[$pageTitle] += $count;
         }
     }
 
@@ -1586,6 +1694,9 @@ class ZipBuilder
         if (count($authors) > 1) {
             return implode(', ', array_slice($authors, 0, -1)) . ' and ' . end($authors);
         }
-        return $authors[0] ?? '';
+        if (isset($authors[0])) {
+            return $authors[0];
+        }
+        return '';
     }
 }

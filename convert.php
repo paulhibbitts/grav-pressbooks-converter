@@ -26,9 +26,16 @@ $uploadErrors = [
     UPLOAD_ERR_CANT_WRITE => 'Server failed to write the upload to disk.',
 ];
 
-$fileError = $_FILES['xhtml']['error'] ?? UPLOAD_ERR_NO_FILE;
+$fileError = UPLOAD_ERR_NO_FILE;
+if (isset($_FILES['xhtml']['error'])) {
+    $fileError = $_FILES['xhtml']['error'];
+}
 if ($fileError !== UPLOAD_ERR_OK) {
-    showError($uploadErrors[$fileError] ?? 'Upload error (code ' . $fileError . ').');
+    $errorMessage = 'Upload error (code ' . $fileError . ').';
+    if (isset($uploadErrors[$fileError])) {
+        $errorMessage = $uploadErrors[$fileError];
+    }
+    showError($errorMessage);
 }
 
 // Explicit size guard (belt-and-suspenders over .htaccess)
