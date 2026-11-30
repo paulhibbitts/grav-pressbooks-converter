@@ -225,7 +225,8 @@
     <form method="POST" action="convert.php" enctype="multipart/form-data" id="convert-form">
 
       <div class="drop-zone border-2 border-dashed border-stone-300 dark:border-stone-600 rounded-lg py-5 px-8 text-center cursor-pointer bg-stone-50 dark:bg-[#1e2023] transition-colors duration-150 hover:border-slate-400 dark:hover:border-slate-500 hover:bg-slate-50 dark:hover:bg-[#2a2340]" id="drop-zone" role="button" tabindex="0" aria-label="Upload file – click or press Enter to browse">
-        <div class="text-[2rem] mb-2" aria-hidden="true">⬆</div>
+        <!-- an upload icon in the page's own colour, matching the download icon on the button -->
+        <div class="flex justify-center mb-2 text-blue-700 dark:text-blue-400" aria-hidden="true"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M5 20h14"/></svg></div>
         <p class="text-[16px] font-medium mb-1">Drop your .html or .xhtml file here</p>
         <p class="text-[16px] text-stone-500 dark:text-stone-400">or click to browse – max 50 MB</p>
         <input type="file" name="xhtml" id="file-input" accept=".html,.xhtml" class="hidden">
@@ -330,17 +331,17 @@
     <details class="mt-6 border-t border-stone-200 dark:border-stone-700 pt-4">
       <summary class="text-[16px] text-stone-500 dark:text-stone-400 cursor-pointer select-none hover:text-stone-600 dark:hover:text-stone-300">What exactly does this do?</summary>
       <div class="tech-summary-body mt-3 text-[16px] text-stone-500 dark:text-stone-400 leading-[1.7]">
-        <p>It's a self-contained PHP web app running on the server. You upload a Pressbooks XHTML export, it parses the structure and converts everything to Markdown, then hands you back a ZIP ready to drop into Grav.</p>
+        <p>It's a self-contained PHP web app running on the web server. You upload a Pressbooks XHTML export, it parses the structure and converts everything to Markdown, then hands you back a ZIP ready to drop into Grav.</p>
         <p>Toggle <strong>Standard Markdown</strong> above and shortcodes/frontmatter switch to plain-Markdown equivalents – GFM alert blocks instead of callout shortcodes, a real <code>&lt;iframe&gt;</code> embed instead of <code>[youtube]</code>, no Grav-specific frontmatter – so the output works outside Grav too.</p>
         <p><strong>What's under the hood?</strong><br>
         PHP 8+ with <code>DOMDocument</code>/<code>DOMXPath</code> for HTML parsing · <code>league/html-to-markdown</code> for HTML → Markdown conversion · <code>ZipArchive</code> for packaging · Vanilla HTML/CSS/JS frontend – no framework, no build step.</p>
         <p><strong>What happens to your file?</strong></p>
         <ol>
-          <li>Your upload is validated server-side – file type, size (50 MB max), and structure are all checked before anything runs</li>
+          <li>Your upload is validated on the web server – file type, size (50 MB max), and structure are all checked before anything runs</li>
           <li>The book structure is parsed: metadata, front matter, parts, chapters, and back matter are all extracted, along with internal links</li>
           <li>Each page's HTML is cleaned up – footnotes, videos, definition lists, callout blocks, and links are all handled before conversion to Markdown</li>
           <li>A <code>pages/</code> folder structure is assembled with proper YAML frontmatter</li>
-          <li>The ZIP is streamed back to your browser and the temporary file is immediately deleted from the server</li>
+          <li>The ZIP is streamed back to your browser and the temporary file is immediately deleted from the web server</li>
         </ol>
         <p><strong>What's in the ZIP?</strong><br>
         Numbered <code>section-N/</code> folders, each with a <code>section.md</code> and numbered <code>section-page.md</code> files for every chapter · Image downloads are optional; Cloudflare-protected hosts can't be downloaded server-side.</p>
@@ -373,7 +374,7 @@
     Starting from scratch? Try the <a href="https://docsify-site-creator.hibbittsdesign.org/" class="underline underline-offset-2">Docsify Site Creator</a>.
   </div>
   <div class="text-[16px] text-stone-500 dark:text-stone-400 text-center mt-4 mb-4 max-w-[60ch] mx-auto">
-    Uploaded files are processed in a temporary directory and deleted immediately after conversion. Nothing is permanently stored on the server.
+    Uploaded files are processed in a temporary directory and deleted immediately after conversion. Nothing is permanently stored on the web server.
   </div>
 
   <div class="text-[16px] text-stone-500 dark:text-stone-400 text-center mt-4 max-w-[60ch] mx-auto">
@@ -726,7 +727,7 @@ previewBtn.addEventListener('click', async () => {
     showPreviewPage(0);
     previewPanel.classList.add('open');
   } catch (e) {
-    showPreviewError('Preview failed – could not reach the server.');
+    showPreviewError('Preview failed – could not reach the web server.');
   } finally {
     previewBtn.disabled = fileInput.files.length === 0;
     previewBtnText.textContent = 'Preview sample pages';
